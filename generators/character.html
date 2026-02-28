@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>D&D 3.5 Character Roller</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #2c2c2c; color: #e0e0e0; display: flex; justify-content: center; padding: 20px; }
+        .container { background: #3d3d3d; padding: 30px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); width: 100%; max-width: 500px; }
+        h2 { border-bottom: 2px solid #7a2a1e; padding-bottom: 10px; color: #ffab40; }
+        .input-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input { width: 100%; padding: 8px; box-sizing: border-box; border-radius: 4px; border: 1px solid #555; background: #222; color: white; }
+        button { width: 100%; padding: 12px; background: #7a2a1e; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; font-weight: bold; }
+        button:hover { background: #a63a2a; }
+        #result-container { margin-top: 20px; }
+        textarea { width: 100%; height: 80px; background: #111; color: #00ff00; border: 1px solid #444; padding: 10px; box-sizing: border-box; font-family: monospace; resize: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Character Roller</h2>
+    <div class="input-group">
+        <label>Adventurer ID#</label>
+        <input type="text" id="advID" placeholder="e.g. 001">
+    </div>
+    <div class="input-group">
+        <label>Character Name</label>
+        <input type="text" id="charName" placeholder="e.g. Tordek">
+    </div>
+    <button onclick="generateCharacter()">Roll Character</button>
+
+    <div id="result-container" style="display:none;">
+        <label>Output String:</label>
+        <textarea id="output" readonly></textarea>
+    </div>
+</div>
+
+<script>
+    function roll4d6DropLowest() {
+        let rolls = Array.from({length: 4}, () => Math.floor(Math.random() * 6) + 1);
+        rolls.sort((a, b) => b - a); // Sort descending
+        return rolls[0] + rolls[1] + rolls[2]; // Sum top 3
+    }
+
+    function generateCharacter() {
+        const id = document.getElementById('advID').value || "0";
+        const name = document.getElementById('charName').value || "Unknown";
+        
+        // 1. Level (1d8)
+        const level = Math.floor(Math.random() * 8) + 1;
+        
+        // 2. XP = 500 * N * (N - 1)
+        const xp = 500 * level * (level - 1);
+        
+        // 3. Roll base stats
+        let stats = Array.from({length: 6}, () => roll4d6DropLowest());
+        let [str, dex, con, int, wis, cha] = stats;
+        
+        // 4. Apply Level-based Ability Increases
+        // Formula: Get +1 point for every 4 levels (at lvl 4, 8, 12 etc)
+        const bonusPoints = Math.floor(level / 4);
+
+        for (let i = 0; i < bonusPoints; i++) {
+            // Create an object to track which stats we can increase (Excluding Con/Cha)
+            let eligibleStats = { str, dex, int, wis };
+            
+            // Find the highest eligible stat
+            let highestStatName = Object.keys(eligibleStats).reduce((a, b) => 
+                eligibleStats[a] > eligibleStats[b] ? a : b
+            );
+            
+            // Add point to highest stat
+            if (highestStatName === 'str') str++;
+            else if (highestStatName === 'dex') dex++;
+            else if (highestStatName === 'int') int++;
+            else if (highestStatName === 'wis') wis++;
+        }
+        
+        // 5. HP = (5 * CON) + (CON * Level)
+        const hp = (5 * con) + (con * level);
+        
+        // 6. MP = (10 * WIS) + (WIS * Level)
+        const mp = (10 * wis) + (wis * level);
+        
+        // Format String: ID,Name,Level,XP,HP,MP,STR,DEX,CON,INT,WIS,CHA
+        const result = `${id},${name},${level},${xp},${hp},${mp},${str},${dex},${con},${int},${wis},${cha}`;
+        
+        document.getElementById('output').value = result;
+        document.getElementById('result-container').style.display = 'block';
+    }
+</script>
+
+</body>
+</html>

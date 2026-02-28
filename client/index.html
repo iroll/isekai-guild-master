@@ -1,0 +1,316 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Isekai Guild Master</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <h1>Isekai Guild Master (proto)</h1>
+
+    <div>Gold: <span id="gold">0</span> • Calendar: <span id="calendar">Monday 00:00, Day 1</span></div>
+
+    <h2>Roster <span id="roster-count" style="font-size:0.7em;color:#888;font-weight:normal;"></span></h2>
+    <div id="roster"></div>
+
+    <h2>Mission Board</h2>
+    <div id="templates"></div>
+
+    <h2>Active Missions</h2>
+    <div id="missions"></div>
+
+    <script>
+      let templatesById = {};
+      let adventurersById = {};
+      const selected = new Set(); // selected adventurer IDs (checkboxes)
+
+      async function fetchJSON(url, options) {
+        const res = await fetch(url, options);
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(`${res.status} ${res.statusText}: ${text}`);
+        }
+        const ct = res.headers.get("content-type") || "";
+        if (ct.includes("application/json")) return res.json();
+        return null;
+      }
+
+      function secondsRemaining(endsAtUnix) {
+        const now = Math.floor(Date.now() / 1000);
+        return Math.max(0, endsAtUnix - now);
+      }
+
+      // In-game time:
+      // 1 real second (1 tick) = 4 in-game minutes
+      // 360 real seconds = 1 in-game day (1440 minutes)
+      function formatCalendarFromTicks(ticks) {
+        const safeTicks = Number.isFinite(ticks) ? ticks : 0;
+        const totalGameMinutes = Math.floor(safeTicks) * 4;
+        const minutesPerDay = 24 * 60;
+
+        const dayIndex = Math.floor(totalGameMinutes / minutesPerDay);
+        const minuteOfDay = totalGameMinutes % minutesPerDay;
+
+        const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+        const weekday = weekdays[dayIndex % weekdays.length];
+
+        const hour = Math.floor(minuteOfDay / 60);
+        const minute = minuteOfDay % 60;
+        const hh = String(hour).padStart(2, "0");
+        const mm = String(minute).padStart(2, "0");
+
+        return `${weekday} ${hh}:${mm}, Day ${dayIndex + 1}`;
+      }
+
+      function dayFromTicks(ticks) {
+        const safeTicks = Number.isFinite(ticks) ? Math.max(0, Math.floor(ticks)) : 0;
+        const ticksPerDay = 360; // 1 tick/sec, 360 sec per in-game day
+        return Math.floor(safeTicks / ticksPerDay) + 1;
+      }
+
+      // Estimate the in-game day the mission ended on using server "now" and
+      // mission ends_at (both Unix seconds), then map that back to game ticks.
+      function missionCompletionDay(mission, nowUnix, nowTicks) {
+        const safeNowUnix = Number.isFinite(nowUnix) ? Math.floor(nowUnix) : Math.floor(Date.now() / 1000);
+        const safeNowTicks = Number.isFinite(nowTicks) ? Math.floor(nowTicks) : 0;
+        const missionEndsAt = Number.isFinite(mission?.ends_at) ? Math.floor(mission.ends_at) : safeNowUnix;
+        const endedAgoSec = Math.max(0, safeNowUnix - missionEndsAt);
+        const completionTick = Math.max(0, safeNowTicks - endedAgoSec);
+        return dayFromTicks(completionTick);
+      }
+
+      function renderRoster(advs) {
+        const root = document.getElementById("roster");
+        root.innerHTML = "";
+
+        // Sort: hired first, then ronin; alphabetical within each group
+        advs.sort((a, b) => {
+          if (a.hired !== b.hired) return a.hired ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+
+        // Update slot count in heading
+        const hiredCount = advs.filter(a => a.hired).length;
+        const totalCount = advs.length;
+        const countEl = document.getElementById("roster-count");
+        if (countEl) countEl.textContent = `(${hiredCount} hired · ${totalCount}/4 slots)`;
+
+        // Deselect any adventurers no longer on the roster
+        for (const id of selected) {
+          if (!advs.find(a => a.id === id)) selected.delete(id);
+        }
+
+        for (const a of advs) {
+          adventurersById[a.id] = a;
+
+          const row = document.createElement("div");
+          row.className = "row";
+          row.style.display = "flex";
+          row.style.alignItems = "center";
+          row.style.gap = "8px";
+          row.style.padding = "3px 0";
+
+          // Ronin get a subtle left border to distinguish them visually
+          if (!a.hired) {
+            row.style.borderLeft = "3px solid #555";
+            row.style.paddingLeft = "6px";
+          } else {
+            row.style.borderLeft = "3px solid #6a9a5b";
+            row.style.paddingLeft = "6px";
+          }
+
+          // Checkbox — disabled while on mission
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = selected.has(a.id);
+          cb.disabled = a.status === "on_mission";
+          cb.addEventListener("change", () => {
+            if (cb.checked) selected.add(a.id);
+            else selected.delete(a.id);
+          });
+
+          // Name link → character sheet
+          const link = document.createElement("a");
+          link.href = `/adventurer.html?id=${a.id}`;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = a.name;
+
+          // Meta: rank · role · contract · activity
+          const meta = document.createElement("span");
+          meta.style.color = "#666";
+          meta.style.fontSize = "0.85em";
+
+          const contractLabel = a.hired ? "hired" : "ronin";
+          let activityLabel = "";
+          if (a.status === "on_mission") activityLabel = " · on mission";
+
+          meta.textContent = `${a.guild_rank} · ${a.party_role} · ${contractLabel}${activityLabel}`;
+
+          row.appendChild(cb);
+          row.appendChild(link);
+          row.appendChild(meta);
+          root.appendChild(row);
+        }
+
+        // Show empty slot placeholders
+        for (let i = totalCount; i < 4; i++) {
+          const empty = document.createElement("div");
+          empty.style.padding = "3px 0 3px 9px";
+          empty.style.color = "#444";
+          empty.style.fontSize = "0.85em";
+          empty.style.borderLeft = "3px solid #333";
+          empty.textContent = "— open slot —";
+          root.appendChild(empty);
+        }
+      }
+
+      function renderTemplates(templates) {
+        const root = document.getElementById("templates");
+        root.innerHTML = "";
+        templates.sort((a, b) => (a.slot_id || 0) - (b.slot_id || 0));
+
+        for (const t of templates) {
+          const box = document.createElement("div");
+          box.style.border = "1px solid #444";
+          box.style.padding = "10px";
+          box.style.margin = "10px 0";
+
+          const title = document.createElement("div");
+          const slotLabel = `Slot ${t.slot_id ?? "?"}`;
+          const now = Math.floor(Date.now() / 1000);
+          const hasTemplate = !!t.id;
+
+          const desc = document.createElement("div");
+          let btn = null;
+
+          if (!hasTemplate) {
+            title.textContent = `${slotLabel} — Empty`;
+            if (t.refill_at > now) {
+              desc.textContent = `New mission in ${t.refill_at - now}s`;
+            } else {
+              desc.textContent = "Awaiting mission assignment...";
+            }
+          } else {
+            templatesById[t.id] = t;
+
+            const lockedTag = t.locked ? " — LOCKED" : "";
+            const rank = (t.rank || t.loot_tier || "wood").toUpperCase();
+            title.textContent = `${slotLabel} — [${rank}] ${t.name} — ${t.time_expr} — ${t.gold_expr}g${lockedTag}`;
+            desc.textContent = t.description;
+
+            btn = document.createElement("button");
+            btn.textContent = t.locked ? "Locked (in progress)" : "Start (with selected)";
+            btn.disabled = !!t.locked;
+
+            if (!t.locked) {
+              btn.addEventListener("click", async () => {
+                if (selected.size === 0) {
+                  alert("No adventurers selected.");
+                  return;
+                }
+
+                btn.disabled = true;
+                try {
+                  await fetchJSON("/api/missions", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      slot_id: t.slot_id,
+                      adventurer_ids: Array.from(selected),
+                    }),
+                  });
+
+                  selected.clear();
+                  await refreshAll();
+                } catch (e) {
+                  alert(e.message);
+                } finally {
+                  btn.disabled = false;
+                }
+              });
+            }
+          }
+
+          box.appendChild(title);
+          box.appendChild(desc);
+          if (btn) box.appendChild(btn);
+          root.appendChild(box);
+        }
+      }
+
+      function renderMissions(instances, nowUnix, nowTicks) {
+        const root = document.getElementById("missions");
+        root.innerHTML = "";
+
+        if (!instances.length) {
+          root.textContent = "No missions running.";
+          return;
+        }
+
+        instances.sort((a, b) => {
+          if (a.completed !== b.completed) return a.completed ? 1 : -1;
+          return a.ends_at - b.ends_at;
+        });
+
+        for (const m of instances) {
+          const t = templatesById[m.template_id];
+          const card = document.createElement("div");
+          card.style.marginBottom = "8px";
+
+          const line = document.createElement("div");
+
+          const names = (m.adventurer_ids || [])
+            .map(id => adventurersById[id]?.name || `#${id}`)
+            .join(", ");
+
+          if (m.completed) {
+            const resultLabel =
+              m.result === "victory" ? "SUCCESS" :
+              m.result === "defeat" ? "FAILURE" :
+              "COMPLETE";
+            const dayLabel = missionCompletionDay(m, nowUnix, nowTicks);
+            line.textContent = `${t ? t.name : m.template_id} — ${resultLabel} Day ${dayLabel} — Party: ${names}`;
+            card.appendChild(line);
+
+            const outcomeLines = (m.combat_log || [])
+              .filter(x => typeof x === "string" && x.includes("✝"));
+            for (const logLine of outcomeLines) {
+              const extra = document.createElement("div");
+              extra.style.marginLeft = "14px";
+              extra.style.color = "#888";
+              extra.style.fontSize = "0.9em";
+              extra.textContent = logLine.trimStart();
+              card.appendChild(extra);
+            }
+          } else {
+            line.textContent = `${t ? t.name : m.template_id} — ${secondsRemaining(m.ends_at)}s left — Party: ${names}`;
+            card.appendChild(line);
+          }
+
+          root.appendChild(card);
+        }
+      }
+
+      async function refreshAll() {
+        const [templates, advs, state] = await Promise.all([
+          fetchJSON("/api/templates"),
+          fetchJSON("/api/adventurers"),
+          fetchJSON("/api/state"),
+        ]);
+
+        renderRoster(advs);
+        renderTemplates(templates);
+
+        document.getElementById("gold").textContent = state.gold;
+        document.getElementById("calendar").textContent = formatCalendarFromTicks(state.ticks);
+
+        renderMissions(state.missions || [], state.now_unix, state.ticks);
+      }
+
+      refreshAll();
+      setInterval(refreshAll, 1000);
+    </script>
+  </body>
+</html>

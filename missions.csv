@@ -1,0 +1,9 @@
+missionID,Name,Description,time,baddieID,baddie_count,gold,loot_tier
+M001,"Gather Herbs","Collect medicinal herbs.",30d20,B002,1d4,1d20,F
+M002,"Patrol Road","Deter petty bandits.",30d20,B003,1d4,1d12,D
+M003,"Slime Hunt","Clear out slimes by the well.",10d20,B001,1d12+2,1d12,E
+M004,"Succubus Party","Survive an all-night succubus party.",20d20,B002,12,1d20,C
+M005,"Goblin Raid","Defend the village from goblin raiders.",15d20,B003,1d6+3,1d12,D
+M006,"Orc Camp","Infiltrate and disrupt an orc camp.",25d20,B004,1d4+2,1d20,C
+M007,"Dragon's Lair","Slay the dragon terrorizing the countryside.",50d20,B005,1,1d100,A
+M008,"Incubus Encounter","Survive an encounter with an incubus.",20d20,B006,1d4+1,1d20,C

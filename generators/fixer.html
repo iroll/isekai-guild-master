@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>D&D 3.5 Character Fixer</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #2c2c2c; color: #e0e0e0; padding: 20px; }
+        .container { background: #3d3d3d; padding: 30px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); max-width: 800px; margin: auto; }
+        h2 { border-bottom: 2px solid #7a2a1e; padding-bottom: 10px; color: #ffab40; }
+        textarea { width: 100%; height: 150px; background: #222; color: #ccc; border: 1px solid #444; padding: 10px; box-sizing: border-box; font-family: monospace; resize: vertical; margin-bottom: 15px;}
+        button { padding: 12px; background: #7a2a1e; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; font-weight: bold; width: 100%; }
+        button:hover { background: #a63a2a; }
+        #output { background: #111; color: #00ff00; height: 200px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Character Stat Correcter</h2>
+    <p>Paste your existing character CSV lines below to re-roll stats/XP based on their current Level.</p>
+    <textarea id="inputList" placeholder="A001,..."></textarea>
+    <button onclick="processCharacters()">Correct Characters</button>
+    
+    <h3 style="margin-top:25px;">Corrected Output:</h3>
+    <textarea id="output" readonly></textarea>
+</div>
+
+<script>
+    function roll4d6DropLowest() {
+        let rolls = Array.from({length: 4}, () => Math.floor(Math.random() * 6) + 1);
+        rolls.sort((a, b) => b - a);
+        return rolls[0] + rolls[1] + rolls[2];
+    }
+
+    function processCharacters() {
+        const input = document.getElementById('inputList').value;
+        const lines = input.split('\n');
+        let output = "";
+
+        lines.forEach(line => {
+            if (line.trim() === "") return;
+            
+            // Split by comma, but respect quotes for the notes
+            const parts = line.match(/(".*?"|[^",\s]+)(?=\s*,|\s*$)/g);
+            if (!parts || parts.length < 3) return;
+
+            // Extract existing data
+            const id = parts[0];
+            const name = parts[1];
+            const level = parseInt(parts[2]);
+            const isekai = parts[parts.length - 2]; // Second to last item
+            const note = parts[parts.length - 1];   // Last item
+
+            // --- RE-CALCULATE BASED ON RULES ---
+            
+            // 1. XP = 500 * N * (N - 1)
+            const xp = 500 * level * (level - 1);
+            
+            // 2. Roll base stats
+            let stats = Array.from({length: 6}, () => roll4d6DropLowest());
+            let [str, dex, con, int, wis, cha] = stats;
+            
+            // 3. Apply Level-based Ability Increases
+            const bonusPoints = Math.floor(level / 4);
+            for (let i = 0; i < bonusPoints; i++) {
+                let eligibleStats = { str, dex, int, wis };
+                let highestStatName = Object.keys(eligibleStats).reduce((a, b) => 
+                    eligibleStats[a] > eligibleStats[b] ? a : b
+                );
+                if (highestStatName === 'str') str++;
+                else if (highestStatName === 'dex') dex++;
+                else if (highestStatName === 'int') int++;
+                else if (highestStatName === 'wis') wis++;
+            }
+            
+            // 4. HP = (5 * CON) + (CON * Level)
+            const hp = (5 * con) + (con * level);
+            
+            // 5. MP = (10 * WIS) + (WIS * Level)
+            const mp = (10 * wis) + (wis * level);
+
+            // Construct new line
+            output += `${id},${name},${level},${xp},${hp},${mp},${str},${dex},${con},${int},${wis},${cha},${isekai},${note}\n`;
+            
+            
+        });
+
+        document.getElementById('output').value = output.trim();
+    }
+</script>
+
+</body>
+</html>

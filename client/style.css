@@ -1,0 +1,10 @@
+:root { color-scheme: light dark;}
+
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+
+/* classes */
+.row { margin: 0.5rem 0; }
+
+/* ids */
+button { padding: 0.6rem 1rem; }
+code { background: #f3f3f3; padding: 0.2rem 0.4rem; border-radius: 6px; }

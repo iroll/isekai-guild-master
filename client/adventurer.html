@@ -1,0 +1,341 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Character Sheet</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="sheet">Loading...</div>
+
+    <script>
+      // Valid options — must match the constants in main.go
+      const GUILD_RANKS = ["wood", "iron", "copper", "silver", "gold", "platinum", "hero"];
+      const PARTY_ROLES = ["solo", "tank", "fighter", "ranger", "caster", "healer"];
+
+      // Read the adventurer ID from the URL query string: ?id=3
+      const params = new URLSearchParams(window.location.search);
+      const adventurerID = params.get("id");
+
+      if (!adventurerID) {
+        document.getElementById("sheet").textContent = "No adventurer ID in URL. Add ?id=A001 to the address.";
+      } else {
+        loadSheet();
+      }
+
+      async function loadSheet() {
+        // Fetch roster + guild state.
+        const [adventurersRes, stateRes] = await Promise.all([
+          fetch("/api/adventurers"),
+          fetch("/api/state"),
+        ]);
+        if (!adventurersRes.ok || !stateRes.ok) {
+          document.getElementById("sheet").textContent = "Failed to load guild data.";
+          return;
+        }
+
+        const all = await adventurersRes.json();
+        const state = await stateRes.json();
+        const adv = all.find(a => a.id === adventurerID); // string comparison now
+        if (!adv) {
+          document.getElementById("sheet").textContent = `No adventurer with id=${adventurerID}.`;
+          return;
+        }
+
+        const guildGold = Number.isFinite(state.gold) ? state.gold : 0;
+        renderSheet(adv, guildGold);
+      }
+
+      function renderSheet(adv, guildGold) {
+        const root = document.getElementById("sheet");
+        root.innerHTML = ""; // clear loading text
+
+        // ── Header ──────────────────────────────────────────
+        const h1 = document.createElement("h1");
+        h1.textContent = adv.name;
+        root.appendChild(h1);
+
+        // Isekai badge — only show if isekai === 1
+        if (adv.isekai === 1) {
+          const badge = document.createElement("span");
+          badge.textContent = "★ Isekai";
+          badge.style.marginLeft = "12px";
+          badge.style.fontSize = "0.8em";
+          root.appendChild(badge);
+        }
+
+        // ── Status line ─────────────────────────────────────
+        const statusLine = document.createElement("p");
+        const hiredLabel = adv.hired ? "Hired" : "Ronin";
+        statusLine.textContent = `Status: ${adv.status} · ${hiredLabel}`;
+        root.appendChild(statusLine);
+
+        // ── Hire / Fire ──────────────────────────────────────
+        // Show Hire button if ronin, Fire button if hired.
+        // Dead adventurers get neither — shouldn't happen since dead
+        // adventurers aren't served by the API, but guard anyway.
+        if (adv.current_hp > 0) {
+          const contractDiv = document.createElement("div");
+          contractDiv.style.margin = "12px 0";
+
+          if (!adv.hired) {
+            const hireBtn = document.createElement("button");
+            hireBtn.textContent = "Hire";
+            hireBtn.addEventListener("click", async () => {
+              hireBtn.disabled = true;
+              try {
+                await postAction(adv.id, "hire");
+                await loadSheet();
+              } catch (e) {
+                alert("Hire failed: " + e.message);
+                hireBtn.disabled = false;
+              }
+            });
+            contractDiv.appendChild(hireBtn);
+
+            const roninNote = document.createElement("span");
+            roninNote.textContent = " This adventurer is a free agent and may leave at any time.";
+            roninNote.style.marginLeft = "10px";
+            roninNote.style.color = "#888";
+            roninNote.style.fontSize = "0.85em";
+            contractDiv.appendChild(roninNote);
+          } else {
+            const fireBtn = document.createElement("button");
+            fireBtn.textContent = "Fire";
+            fireBtn.style.background = "#7a2020";
+            fireBtn.addEventListener("click", async () => {
+              if (!confirm(`Release ${adv.name} from service? They will eventually leave the guild.`)) return;
+              fireBtn.disabled = true;
+              try {
+                await postAction(adv.id, "fire");
+                await loadSheet();
+              } catch (e) {
+                alert("Fire failed: " + e.message);
+                fireBtn.disabled = false;
+              }
+            });
+            contractDiv.appendChild(fireBtn);
+          }
+
+          root.appendChild(contractDiv);
+        }
+
+        // ── Recovery controls ────────────────────────────────
+        if (adv.current_hp > 0) {
+          const recoveryHeading = document.createElement("h2");
+          recoveryHeading.textContent = "Recovery";
+          root.appendChild(recoveryHeading);
+
+          const recoveryInfo = document.createElement("p");
+          const hpMissing = Math.max(0, adv.base_hp - adv.current_hp);
+          recoveryInfo.style.margin = "6px 0";
+          recoveryInfo.style.color = "#666";
+          recoveryInfo.style.fontSize = "0.9em";
+          recoveryInfo.textContent = `Missing HP: ${hpMissing} · MP: ${adv.current_mp} · Guild Gold: ${guildGold}`;
+          root.appendChild(recoveryInfo);
+
+          const canRecoverNow = adv.status !== "on_mission" && hpMissing > 0;
+          const recoveryDiv = document.createElement("div");
+          recoveryDiv.style.display = "flex";
+          recoveryDiv.style.gap = "8px";
+          recoveryDiv.style.margin = "8px 0 14px";
+
+          const flushMPBtn = document.createElement("button");
+          flushMPBtn.textContent = "Flush MP → HP";
+          flushMPBtn.disabled = !canRecoverNow || adv.current_mp <= 0;
+          flushMPBtn.addEventListener("click", async () => {
+            flushMPBtn.disabled = true;
+            flushGoldBtn.disabled = true;
+            try {
+              await postAction(adv.id, "flush-mp");
+              await loadSheet();
+            } catch (e) {
+              alert("Flush MP failed: " + e.message);
+              await loadSheet();
+            }
+          });
+
+          const flushGoldBtn = document.createElement("button");
+          flushGoldBtn.textContent = "Flush Gold → HP";
+          flushGoldBtn.disabled = !canRecoverNow || guildGold < 1;
+          flushGoldBtn.addEventListener("click", async () => {
+            flushMPBtn.disabled = true;
+            flushGoldBtn.disabled = true;
+            try {
+              await postAction(adv.id, "flush-gold");
+              await loadSheet();
+            } catch (e) {
+              alert("Flush Gold failed: " + e.message);
+              await loadSheet();
+            }
+          });
+
+          recoveryDiv.appendChild(flushMPBtn);
+          recoveryDiv.appendChild(flushGoldBtn);
+          root.appendChild(recoveryDiv);
+        }
+
+        // ── Guildmaster controls ─────────────────────────────
+        // These two dropdowns send a PATCH request on change (instant save).
+        const controlsHeading = document.createElement("h2");
+        controlsHeading.textContent = "Guildmaster Controls";
+        root.appendChild(controlsHeading);
+
+        root.appendChild(makeLabelledDropdown(
+          "Guild Rank",
+          GUILD_RANKS,
+          adv.guild_rank,
+          newVal => patchAdventurer(adv.id, { guild_rank: newVal })
+        ));
+
+        root.appendChild(makeLabelledDropdown(
+          "Party Role",
+          PARTY_ROLES,
+          adv.party_role,
+          newVal => patchAdventurer(adv.id, { party_role: newVal })
+        ));
+
+        // ── Core stats ──────────────────────────────────────
+        const statsHeading = document.createElement("h2");
+        statsHeading.textContent = "Stats";
+        root.appendChild(statsHeading);
+
+        // Level / XP / HP / MP in one row
+        const vitals = [
+          ["Level", adv.level],
+          ["XP",    adv.xp],
+          ["HP", `${adv.current_hp}/${adv.base_hp}`],
+          ["MP", `${adv.current_mp}/${adv.base_mp}`],
+        ];
+        root.appendChild(makeStatRow(vitals));
+
+        // The classic six ability scores
+        const abilities = [
+          ["STR", adv.str],
+          ["DEX", adv.dex],
+          ["CON", adv.con],
+          ["INT", adv.int],
+          ["WIS", adv.wis],
+          ["CHA", adv.cha],
+        ];
+        root.appendChild(makeStatRow(abilities));
+
+        // ── Flavour note ─────────────────────────────────────
+        if (adv.note) {
+          const noteHeading = document.createElement("h2");
+          noteHeading.textContent = "Note";
+          root.appendChild(noteHeading);
+
+          const noteP = document.createElement("p");
+          noteP.textContent = adv.note;
+          root.appendChild(noteP);
+        }
+      }
+
+      // makeLabelledDropdown creates a <div> with a label and <select>.
+      // options: array of string values
+      // current: the currently selected value
+      // onChange: async function called with the new value when selection changes
+      function makeLabelledDropdown(labelText, options, current, onChange) {
+        const row = document.createElement("div");
+        row.style.margin = "8px 0";
+
+        const label = document.createElement("label");
+        label.textContent = labelText + ": ";
+
+        const select = document.createElement("select");
+        for (const opt of options) {
+          const el = document.createElement("option");
+          el.value = opt;
+          // Capitalise first letter for display
+          el.textContent = opt.charAt(0).toUpperCase() + opt.slice(1);
+          if (opt === current) el.selected = true;
+          select.appendChild(el);
+        }
+
+        // On change: send the patch, show a brief "Saved" indicator
+        select.addEventListener("change", async () => {
+          select.disabled = true;
+          try {
+            await onChange(select.value);
+            // Brief visual confirmation
+            const ok = document.createElement("span");
+            ok.textContent = " ✓";
+            ok.style.color = "green";
+            row.appendChild(ok);
+            setTimeout(() => ok.remove(), 1200);
+          } catch (e) {
+            alert("Save failed: " + e.message);
+            // Reload the sheet to reset the dropdown to the real DB value
+            loadSheet();
+          } finally {
+            select.disabled = false;
+          }
+        });
+
+        label.appendChild(select);
+        row.appendChild(label);
+        return row;
+      }
+
+      // makeStatRow turns an array of [label, value] pairs into a simple
+      // horizontal row of stat blocks.
+      function makeStatRow(pairs) {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.gap = "24px";
+        row.style.margin = "8px 0";
+
+        for (const [label, value] of pairs) {
+          const block = document.createElement("div");
+
+          const lbl = document.createElement("div");
+          lbl.textContent = label;
+          lbl.style.fontSize = "0.75em";
+          lbl.style.textTransform = "uppercase";
+          lbl.style.color = "#666";
+
+          const val = document.createElement("div");
+          val.textContent = value;
+          val.style.fontSize = "1.4em";
+          val.style.fontWeight = "bold";
+
+          block.appendChild(lbl);
+          block.appendChild(val);
+          row.appendChild(block);
+        }
+        return row;
+      }
+
+      // postAction sends a POST to /api/adventurers/{id}/{action} (hire or fire).
+      // Returns the updated adventurer JSON on success.
+      // Throws on non-OK response so the caller can handle the error.
+      async function postAction(id, action) {
+        const res = await fetch(`/api/adventurers/${id}/${action}`, {
+          method: "POST",
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(`${res.status}: ${text}`);
+        }
+        return res.json();
+      }
+
+      // patchAdventurer sends a PATCH request with partial update fields.
+      // Throws on non-OK response so the caller can handle the error.
+      async function patchAdventurer(id, fields) {
+        const res = await fetch(`/api/adventurers/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(fields),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(`${res.status}: ${text}`);
+        }
+        return res.json();
+      }
+    </script>
+  </body>
+</html>

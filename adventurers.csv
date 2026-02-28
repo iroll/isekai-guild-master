@@ -1,0 +1,8 @@
+adventurerID,Name,level,XP,HP,MP,STR,DEX,CON,INT,WIS,CHA,Isekai,Note
+A001,"Melvin McDwarferson",5,10000,140,180,15,13,14,19,12,16,0,"A sturdy dwarf with a knack for mining."
+A002,"Tachibana Sakura",3,3000,88,130,10,13,11,13,10,11,0,"A swift and agile ninja with a mysterious past."
+A003,"Nomura Yuki",4,6000,81,196,17,12,9,13,14,14,1,"An office lady in her 30s."
+A004,"Kobayashi Riku",2,1000,112,60,10,14,16,15,5,17,1,"A high school student who loves video games."
+A005,"Saito Haruka",6,15000,121,176,16,14,11,14,11,6,0,"A charismatic bard with a silver tongue."
+A006,"Fujimoto Ken",1,0,54,66,15,11,9,7,6,15,0,"A young farmer with dreams of adventure."
+A010,"Sam Roll",7,21000,216,238,16,9,18,8,14,15,1,"A mysterious adventurer from another world."

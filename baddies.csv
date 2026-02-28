@@ -1,0 +1,7 @@
+baddieID,Name,level,HP,MP,STR,DEX,CON,INT,WIS,CHA,Atk,Damage,Note
+B001,Slime,1,10,0,1d4,2d6,1d6,1d2,1d2,1d2,DEX,1d4+1,"A gelatinous nuisance"
+B002,Succubus,4,40,30,1d8,1d10,1d8,1d6,1d6,1d6,CHA,1d10+5,"A seductive demon baddie"
+B003,Goblin,2,20,0,1d6,1d8,1d6,1d4,1d4,1d4,STR,1d6+2,"A mischievous creature"
+B004,Orc,3,30,0,1d10,1d6,1d8,1d4,1d4,1d4,STR,1d8+3,"A brutish warrior"
+B005,Dragon,10,1000,100,1d20,1d12,1d20,1d10,1d10,1d10,STR,1d20+10,"A fearsome beast"
+B006,Incubus,3,30,25,1d8,1d10,1d8,1d6,1d6,1d6,CHA,1d10+5,"A seductive demon boi"
