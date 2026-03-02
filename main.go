@@ -1,35 +1,19 @@
-// main.go — Isekai Guild Master
-// -----------------------------------------------
-// Changes in this revision:
-//   - Roster management: hired boolean, wander timers, slot filling
-//   - guild.go wired into tick loop via TickGuild() and OnMissionComplete()
-//   - handleGetAdventurers now serves only rostered adventurers
-//   - hire/fire HTTP endpoints added
-//   - All entity IDs are now strings ("A001", "B001", "M001")
-//   - Mission templates moved from hardcoded map → missions.csv → DB
-//   - Baddies seeded from baddies.csv → DB
-//   - Adventurer IDs updated to "A00x" format
-//   - Adventurer struct gains BaseHP/BaseMP/CurrentHP/CurrentMP
-//   - MissionInstance gains GoldReward, Result, CombatLog
-//   - Tick loop wired to new mission_instances table
-//   - Templates handler now reads from DB
+// main.go — Server bootstrap and process lifecycle
+// -------------------------------------------------
+// This file owns:
+//   - Shared domain structs used across the server (Adventurer, Baddie)
+//   - Startup bootstrap order (DB open, CSV seeding, mission-rank derivation,
+//     mission-board init, first-boot roster seed)
+//   - Global 1-second tick coordinator
+//   - HTTP server startup and graceful shutdown
 //
-// PROJECT LAYOUT:
-//   main.go
-//   db.go
-//   combat.go         ← coming next
-//   adventurers.csv
-//   baddies.csv
-//   missions.csv
-//   client/
-//     index.html
-//     adventurer.html
-//     style.css
-//
-// SETUP:
-//   go mod init guild
-//   go get modernc.org/sqlite
-//   go run .
+// Most feature logic lives in:
+//   - db.go         : schema, migrations, and persistence helpers
+//   - mission.go    : mission board, mission flow, mission HTTP handlers
+//   - guild.go      : roster timers, upkeep, recovery rules
+//   - guild_http.go : adventurer/guild HTTP handlers
+//   - combat.go     : combat simulation
+//   - dice.go       : shared dice rolling helpers
 
 package main
 
@@ -301,8 +285,11 @@ func (s *Server) seedInitialRoster() error {
 
 // ------------------------------------------------------------
 // TICK LOOP
-// Called every second. Resolves any missions whose timer has expired.
-// Combat resolution will be delegated to combat.go (coming next).
+// Called every second.
+// Tick order:
+//   1) increment guild ticks and resolve mission completions
+//   2) run guild systems (roster timers, upkeep, MP restore)
+//   3) persist guild state
 // ------------------------------------------------------------
 
 func (s *Server) tick() {

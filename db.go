@@ -86,7 +86,8 @@ func applySchema(db *sql.DB) error {
 
 	-- Adventurers. PK is string ID from CSV (e.g. "A001").
 	-- Static fields are re-seeded from CSV on every startup (never overwrites runtime fields).
-	-- Runtime fields: guild_rank, party_role, current_hp, current_mp, status.
+	-- Runtime fields: guild_rank, party_role, current_hp, current_mp, status,
+	--                 hired, wander_expires_at.
 	CREATE TABLE IF NOT EXISTS adventurers (
 		id         TEXT    PRIMARY KEY,
 		name       TEXT    NOT NULL,
@@ -134,6 +135,7 @@ func applySchema(db *sql.DB) error {
 
 	-- Mission templates. Seeded from missions.csv.
 	-- time_expr, gold_expr, baddie_count are dice expressions rolled at mission start.
+	-- loot_tier is derived and persisted from mission difficulty scoring at startup.
 	CREATE TABLE IF NOT EXISTS mission_templates (
 		id           TEXT PRIMARY KEY,
 		name         TEXT NOT NULL,
@@ -209,8 +211,9 @@ func saveGuildState(db *sql.DB, gs GuildState) error {
 // ------------------------------------------------------------
 
 // upsertAdventurer inserts a new adventurer or refreshes static seed fields.
-// Runtime fields (guild_rank, party_role, current_hp/mp, status) are NEVER
-// overwritten here — they belong to the game, not the CSV.
+// Runtime fields (guild_rank, party_role, current_hp/mp, status,
+// hired, wander_expires_at) are NEVER overwritten here — they belong
+// to the game, not the CSV.
 func upsertAdventurer(db *sql.DB, a Adventurer) error {
 	_, err := db.Exec(`
 		INSERT INTO adventurers
@@ -235,7 +238,8 @@ func upsertAdventurer(db *sql.DB, a Adventurer) error {
 			cha     = excluded.cha,
 			isekai  = excluded.isekai,
 			note    = excluded.note
-			-- current_hp, current_mp, guild_rank, party_role, status NOT touched
+			-- current_hp, current_mp, guild_rank, party_role, status,
+			-- hired, wander_expires_at NOT touched
 	`,
 		a.ID, a.Name, a.Level, a.XP, a.BaseHP, a.BaseMP,
 		a.STR, a.DEX, a.CON, a.INT, a.WIS, a.CHA, a.Isekai, a.Note,
@@ -300,10 +304,44 @@ func loadAdventurerByID(db *sql.DB, id string) (Adventurer, error) {
 	return a, nil
 }
 
+func loadAdventurerByIDTx(tx *sql.Tx, id string) (Adventurer, error) {
+	var a Adventurer
+	err := tx.QueryRow(`
+		SELECT id, name, level, xp, base_hp, base_mp,
+		       str, dex, con, int, wis, cha,
+		       isekai, note, guild_rank, party_role,
+		       current_hp, current_mp, status,
+		       hired, wander_expires_at
+		FROM adventurers WHERE id = ?
+	`, id).Scan(
+		&a.ID, &a.Name, &a.Level, &a.XP, &a.BaseHP, &a.BaseMP,
+		&a.STR, &a.DEX, &a.CON, &a.INT, &a.WIS, &a.CHA,
+		&a.Isekai, &a.Note, &a.GuildRank, &a.PartyRole,
+		&a.CurrentHP, &a.CurrentMP, &a.Status,
+		&a.Hired, &a.WanderExpiresAt,
+	)
+	if err != nil {
+		return Adventurer{}, fmt.Errorf("loadAdventurerByIDTx id=%s: %w", id, err)
+	}
+	return a, nil
+}
+
 func setAdventurerStatus(db *sql.DB, id string, status string) error {
 	_, err := db.Exec(`UPDATE adventurers SET status = ? WHERE id = ?`, status, id)
 	if err != nil {
 		return fmt.Errorf("setAdventurerStatus id=%s: %w", id, err)
+	}
+	return nil
+}
+
+func setAdventurerStatusTx(tx *sql.Tx, id string, status string) error {
+	result, err := tx.Exec(`UPDATE adventurers SET status = ? WHERE id = ?`, status, id)
+	if err != nil {
+		return fmt.Errorf("setAdventurerStatusTx id=%s: %w", id, err)
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return fmt.Errorf("setAdventurerStatusTx id=%s: no rows updated", id)
 	}
 	return nil
 }
@@ -515,6 +553,21 @@ func loadMissionTemplateByID(db *sql.DB, id string) (MissionTemplate, error) {
 	return t, nil
 }
 
+func loadMissionTemplateByIDTx(tx *sql.Tx, id string) (MissionTemplate, error) {
+	var t MissionTemplate
+	err := tx.QueryRow(`
+		SELECT id, name, description, time_expr, baddie_id, baddie_count, gold_expr, loot_tier
+		FROM mission_templates WHERE id = ?
+	`, id).Scan(
+		&t.ID, &t.Name, &t.Description, &t.TimeExpr,
+		&t.BaddieID, &t.BaddieCount, &t.GoldExpr, &t.LootTier,
+	)
+	if err != nil {
+		return MissionTemplate{}, fmt.Errorf("loadMissionTemplateByIDTx id=%s: %w", id, err)
+	}
+	return t, nil
+}
+
 func updateMissionTemplateLootTier(db *sql.DB, id string, lootTier string) error {
 	_, err := db.Exec(
 		`UPDATE mission_templates SET loot_tier = ? WHERE id = ?`,
@@ -591,6 +644,28 @@ func insertMissionInstance(db *sql.DB, m *MissionInstance) error {
 	return nil
 }
 
+func insertMissionInstanceTx(tx *sql.Tx, m *MissionInstance) error {
+	idsJSON, err := json.Marshal(m.AdventurerIDs)
+	if err != nil {
+		return fmt.Errorf("insertMissionInstanceTx marshal ids: %w", err)
+	}
+
+	result, err := tx.Exec(`
+		INSERT INTO mission_instances
+			(template_id, started_at, ends_at, completed, offer_slot_id, adventurer_ids, gold_reward, result, combat_log)
+		VALUES (?, ?, ?, 0, ?, ?, ?, 'pending', '[]')
+	`, m.TemplateID, m.StartedAt, m.EndsAt, m.OfferSlotID, string(idsJSON), m.GoldReward)
+	if err != nil {
+		return fmt.Errorf("insertMissionInstanceTx: %w", err)
+	}
+
+	m.ID, err = result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("insertMissionInstanceTx lastInsertId: %w", err)
+	}
+	return nil
+}
+
 // completeMissionInstance marks a mission done and stores the combat outcome and log.
 func completeMissionInstance(db *sql.DB, missionID int64, result string, combatLog []string) error {
 	logJSON, err := json.Marshal(combatLog)
@@ -662,6 +737,21 @@ func loadMissionBoardSlotByID(db *sql.DB, slotID int64) (MissionBoardSlot, error
 	return slot, nil
 }
 
+func loadMissionBoardSlotByIDTx(tx *sql.Tx, slotID int64) (MissionBoardSlot, error) {
+	var slot MissionBoardSlot
+	var lockedInt int
+	err := tx.QueryRow(`
+		SELECT slot_id, template_id, locked, refill_at
+		FROM mission_board_slots
+		WHERE slot_id = ?
+	`, slotID).Scan(&slot.SlotID, &slot.TemplateID, &lockedInt, &slot.RefillAt)
+	if err != nil {
+		return MissionBoardSlot{}, fmt.Errorf("loadMissionBoardSlotByIDTx slot=%d: %w", slotID, err)
+	}
+	slot.Locked = lockedInt == 1
+	return slot, nil
+}
+
 func saveMissionBoardSlot(db *sql.DB, slot MissionBoardSlot) error {
 	lockedInt := 0
 	if slot.Locked {
@@ -686,6 +776,22 @@ func setMissionBoardSlotLocked(db *sql.DB, slotID int64, locked bool) error {
 	_, err := db.Exec(`UPDATE mission_board_slots SET locked = ? WHERE slot_id = ?`, lockedInt, slotID)
 	if err != nil {
 		return fmt.Errorf("setMissionBoardSlotLocked slot=%d: %w", slotID, err)
+	}
+	return nil
+}
+
+func setMissionBoardSlotLockedTx(tx *sql.Tx, slotID int64, locked bool) error {
+	lockedInt := 0
+	if locked {
+		lockedInt = 1
+	}
+	result, err := tx.Exec(`UPDATE mission_board_slots SET locked = ? WHERE slot_id = ?`, lockedInt, slotID)
+	if err != nil {
+		return fmt.Errorf("setMissionBoardSlotLockedTx slot=%d: %w", slotID, err)
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return fmt.Errorf("setMissionBoardSlotLockedTx slot=%d: no rows updated", slotID)
 	}
 	return nil
 }
@@ -762,20 +868,6 @@ func loadRosteredAdventurers(db *sql.DB) ([]Adventurer, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
-}
-
-// countHiredAdventurers returns the number of currently hired (alive) adventurers.
-// Used by the slot-fill logic to decide if there's an open slot.
-func countHiredAdventurers(db *sql.DB) (int, error) {
-	var count int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM adventurers
-		WHERE hired = 1 AND current_hp > 0
-	`).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("countHiredAdventurers: %w", err)
-	}
-	return count, nil
 }
 
 // countRosteredAdventurers returns the number of adventurers currently on the

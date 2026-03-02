@@ -36,7 +36,7 @@ type MissionTemplate struct {
 	BaddieID    string `json:"baddie_id"`    // FK → baddies.id
 	BaddieCount string `json:"baddie_count"` // e.g. "1d4+2"
 	GoldExpr    string `json:"gold_expr"`    // e.g. "1d20"
-	LootTier    string `json:"loot_tier"`    // e.g. "F", "D", "S"
+	LootTier    string `json:"loot_tier"`    // derived rank: wood/iron/copper/silver/gold/platinum/hero
 }
 
 // MissionInstance is one running or completed mission.
@@ -81,7 +81,7 @@ type MissionBoardEntry struct {
 }
 
 // APIState is returned by GET /api/state.
-// It includes global guild counters plus mission board state.
+// It includes global guild counters plus mission instances.
 type APIState struct {
 	NowUnix  int64             `json:"now_unix"`
 	Gold     int64             `json:"gold"`
@@ -475,6 +475,7 @@ func applyMissionXPAndLevelUps(adv Adventurer, missionLevel int64) Adventurer {
 
 // createMission validates the selected board slot, rolls duration/reward,
 // locks the slot and adventurers, and inserts the mission instance row.
+// All mission-start writes are atomic (single DB transaction).
 func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionInstance, bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -482,8 +483,17 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 	if len(adventurerIDs) == 0 {
 		return MissionInstance{}, false, "at least one adventurer required"
 	}
+	if dupID := missionDuplicateAdventurerID(adventurerIDs); dupID != "" {
+		return MissionInstance{}, false, "duplicate adventurer id: " + dupID
+	}
 
-	slot, err := loadMissionBoardSlotByID(s.db, slotID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return MissionInstance{}, false, "internal error creating mission"
+	}
+	defer tx.Rollback()
+
+	slot, err := loadMissionBoardSlotByIDTx(tx, slotID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return MissionInstance{}, false, "unknown mission slot"
@@ -500,7 +510,7 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 		return MissionInstance{}, false, "mission slot is empty"
 	}
 
-	tmpl, err := loadMissionTemplateByID(s.db, slot.TemplateID)
+	tmpl, err := loadMissionTemplateByIDTx(tx, slot.TemplateID)
 	if err != nil {
 		return MissionInstance{}, false, "mission template unavailable"
 	}
@@ -509,7 +519,7 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 
 	// Validate all adventurers exist and are available.
 	for _, id := range adventurerIDs {
-		adv, err := loadAdventurerByID(s.db, id)
+		adv, err := loadAdventurerByIDTx(tx, id)
 		if err != nil {
 			return MissionInstance{}, false, "unknown adventurer: " + id
 		}
@@ -522,7 +532,7 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 	}
 
 	// Lock the slot first so it can't be started twice.
-	if err := setMissionBoardSlotLocked(s.db, slotID, true); err != nil {
+	if err := setMissionBoardSlotLockedTx(tx, slotID, true); err != nil {
 		return MissionInstance{}, false, "failed to lock mission slot"
 	}
 
@@ -532,8 +542,7 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 
 	// Lock each adventurer.
 	for _, id := range adventurerIDs {
-		if err := setAdventurerStatus(s.db, id, StatusOnMission); err != nil {
-			_ = setMissionBoardSlotLocked(s.db, slotID, false)
+		if err := setAdventurerStatusTx(tx, id, StatusOnMission); err != nil {
 			return MissionInstance{}, false, "internal error locking adventurer " + id
 		}
 	}
@@ -549,8 +558,10 @@ func (s *Server) createMission(slotID int64, adventurerIDs []string) (MissionIns
 		Result:        "pending",
 	}
 
-	if err := insertMissionInstance(s.db, &inst); err != nil {
-		_ = setMissionBoardSlotLocked(s.db, slotID, false)
+	if err := insertMissionInstanceTx(tx, &inst); err != nil {
+		return MissionInstance{}, false, "internal error saving mission"
+	}
+	if err := tx.Commit(); err != nil {
 		return MissionInstance{}, false, "internal error saving mission"
 	}
 
@@ -563,6 +574,18 @@ func normalizeGuildRankOrWood(rank string) string {
 		return "wood"
 	}
 	return normalized
+}
+
+func missionDuplicateAdventurerID(ids []string) string {
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		key := strings.TrimSpace(id)
+		if _, ok := seen[key]; ok {
+			return key
+		}
+		seen[key] = struct{}{}
+	}
+	return ""
 }
 
 // GET /api/templates — mission board slots + current offers.

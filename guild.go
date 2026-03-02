@@ -7,7 +7,9 @@
 //   - Slot filling: detecting open slots and spawning wandering adventurers
 //   - Wander timers: expiring ronin who have overstayed their welcome
 //   - Post-mission cleanup: resetting wander timers for returning unhired adventurers
-//   - Hire / Fire: DB writes triggered by HTTP handlers in main.go
+//   - Daily upkeep: charging hired adventurer wages every in-game day
+//   - Daily MP restore: fully restoring MP for resting adventurers
+//   - Hire / Fire: DB writes triggered by HTTP handlers in guild_http.go
 //
 // ROSTER RULES:
 //   MAX_ROSTER_SIZE = 4
@@ -99,6 +101,61 @@ func TickGuild(db *sql.DB, gs *GuildState) {
 
 	// ── Step 4: Daily upkeep for hired adventurers (every 360 ticks) ──────
 	chargeHiredUpkeep(db, gs)
+
+	// ── Step 5: Restore MP for resting adventurers (every 360 ticks) ──────
+	restoreMPAtMidnight(db, gs)
+}
+
+// restoreMPAtMidnight restores all available (not-on-mission) adventurers to full MP.
+// Runs at the same daily interval as upkeep (every 360 ticks = 24 in-game hours).
+func restoreMPAtMidnight(db *sql.DB, gs *GuildState) {
+	if gs.Ticks <= 0 || gs.Ticks%HiredUpkeepIntervalTicks != 0 {
+		return
+	}
+
+	// Load all available adventurers (not on mission, not dead)
+	rows, err := db.Query(`
+		SELECT id, name, base_mp, current_mp
+		FROM adventurers
+		WHERE status = ?
+		  AND current_hp > 0
+		  AND current_mp < base_mp
+	`, StatusAvailable)
+	if err != nil {
+		log.Printf("guild: restoreMPAtMidnight query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	// Collect adventurers to restore
+	var toRestore []struct{ id, name string }
+	for rows.Next() {
+		var id, name string
+		var baseMp, currentMp int64
+		if err := rows.Scan(&id, &name, &baseMp, &currentMp); err != nil {
+			log.Printf("guild: restoreMPAtMidnight scan: %v", err)
+			continue
+		}
+		toRestore = append(toRestore, struct{ id, name string }{id, name})
+	}
+	rows.Close()
+
+	// Restore each adventurer's MP to full
+	restoredCount := 0
+	for _, adv := range toRestore {
+		if _, err := db.Exec(`
+			UPDATE adventurers SET current_mp = base_mp WHERE id = ?
+		`, adv.id); err != nil {
+			log.Printf("guild: restore MP for %s (%s): %v", adv.name, adv.id, err)
+			continue
+		}
+		restoredCount++
+	}
+
+	if restoredCount > 0 {
+		day := gs.Ticks / HiredUpkeepIntervalTicks
+		log.Printf("guild: midnight restore day %d restored_mp=%d adventurers", day, restoredCount)
+	}
 }
 
 func chargeHiredUpkeep(db *sql.DB, gs *GuildState) {
@@ -337,7 +394,7 @@ func OnMissionComplete(db *sql.DB, adv Adventurer) {
 	log.Printf("guild: %s (%s) returned from mission, wander timer reset", adv.Name, adv.ID)
 }
 
-// HireAdventurer is called by the PATCH /api/adventurers/:id/hire handler.
+// HireAdventurer is called by the POST /api/adventurers/:id/hire handler.
 // Sets hired=1 and clears the wander timer — they're committed to the guild now.
 func HireAdventurer(db *sql.DB, id string) error {
 	adv, err := loadAdventurerByID(db, id)
@@ -358,7 +415,7 @@ func HireAdventurer(db *sql.DB, id string) error {
 	return setAdventurerHired(db, id, true)
 }
 
-// FireAdventurer is called by the PATCH /api/adventurers/:id/fire handler.
+// FireAdventurer is called by the POST /api/adventurers/:id/fire handler.
 // Clears hired=0. If the adventurer is currently idle, starts their wander timer
 // immediately — they know they've been let go and will leave soon.
 // If they're on a mission, OnMissionComplete will start the timer on return.
